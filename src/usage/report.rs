@@ -245,12 +245,12 @@ fn places(days: &[&Day], most: &[Count]) -> Vec<Place> {
     }
     most.iter()
         .filter_map(|count| {
-            summed.remove(count.action.as_str()).map(|screens| Place { action: count.action.clone(), screens: by_count(screens) })
+            summed.remove(count.action.as_str()).map(|screens| Place { action: count.action.clone(), screens: most_first(screens) })
         })
         .collect()
 }
 
-fn by_count(screens: BTreeMap<String, u64>) -> Vec<ScreenCount> {
+fn most_first(screens: BTreeMap<String, u64>) -> Vec<ScreenCount> {
     let mut counts: Vec<ScreenCount> = screens.into_iter().map(|(screen, count)| ScreenCount { screen, count }).collect();
     counts.sort_by_key(|count| std::cmp::Reverse(count.count));
     counts
