@@ -30,7 +30,7 @@ If a move from an app would need vtui to know an app type, the piece is made gen
 | `click` | `Clicks`: a press of the mouse counted as a single, double or triple `Click` from the cell and the time the app hands in |
 | `clipboard` | `clipboard::print`: the terminal's clipboard through OSC 52, wrapped for tmux |
 | `motion` | `Motion`: how often the screen moves on its own, lively or calm |
-| `usage` | Opt-in usage counts: a `Tally` of actions and the screens they ran on, screen time and habits in memory, the `Clock` that stops screen time when idle or in the background, the JSON-lines file of one `Day` a line read and merged as text, and the `Report` over a `Window`; the app hands in its names as `Rules` (actions, groups, hints, renames, how it counts) and reads and writes the file itself |
+| `usage` | Opt-in usage counts: a `Tally` of actions, and the screens they ran on when the app says, screen time and habits in memory, the `Clock` that stops screen time when idle or in the background, the JSON-lines file of one `Day` a line read and merged as text, and the `Report` over a `Window`; the app hands in its names as `Rules` (actions, groups, hints, renames, how it counts) and reads and writes the file itself |
 | `update` | `App`: an app's `update` command and `--version` label from its version, commit, repo and formula; `brew upgrade` when the binary sits in brew's `Cellar`, else `cargo install --git` unless `git ls-remote` shows the running commit is the latest, each `Step` reported for the app to say |
 | `log` | `OrWarn`: a failed terminal write logged through `tracing`, never dropped (private) |
 

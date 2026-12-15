@@ -131,9 +131,14 @@ impl Tally {
         Self { shown_ever, ..Self::default() }
     }
 
-    /// Counts one run of the action `name` on `screen`.
-    pub fn act(&mut self, name: &'static str, screen: &'static str) {
+    /// Counts one run of the action `name`.
+    pub fn act(&mut self, name: &'static str) {
         *self.actions.entry(name).or_default() += 1;
+    }
+
+    /// Counts one run of the action `name`, and that it ran on `screen`.
+    pub fn act_on(&mut self, name: &'static str, screen: &'static str) {
+        self.act(name);
         *self.places.entry(name).or_default().entry(screen).or_default() += 1;
     }
 
@@ -271,7 +276,7 @@ mod tests {
     #[test]
     fn a_tally_hands_whole_seconds_and_keeps_the_rest_for_the_next_flush() {
         let mut tally = Tally::default();
-        tally.act("next_thread", "diff");
+        tally.act("next_thread");
         tally.spend("diff", Duration::from_millis(2500));
         let counts = tally.take().unwrap();
         assert_eq!((counts.actions["next_thread"], counts.screens["diff"]), (1, 2));
@@ -282,18 +287,26 @@ mod tests {
     #[test]
     fn a_tally_counts_each_action_on_the_screen_it_ran_on() {
         let mut tally = Tally::default();
-        tally.act("move_down", "diff");
-        tally.act("move_down", "diff");
-        tally.act("move_down", "queue");
+        tally.act_on("move_down", "diff");
+        tally.act_on("move_down", "diff");
+        tally.act_on("move_down", "queue");
         let counts = tally.take().unwrap();
         assert_eq!(counts.actions["move_down"], 3);
         assert_eq!(counts.places["move_down"], BTreeMap::from([("diff".to_owned(), 2), ("queue".to_owned(), 1)]));
     }
 
     #[test]
+    fn an_action_counted_without_a_screen_has_no_places() {
+        let mut tally = Tally::default();
+        tally.act("zen");
+        let counts = tally.take().unwrap();
+        assert_eq!((counts.actions["zen"], counts.places.is_empty()), (1, true));
+    }
+
+    #[test]
     fn merging_adds_the_screens_of_each_action() {
         let mut tally = Tally::default();
-        tally.act("zen", "diff");
+        tally.act_on("zen", "diff");
         let counts = tally.take().unwrap();
         let once = rules().merge("", date("2026-09-24"), &counts).unwrap();
         let twice = rules().merge(&once, date("2026-09-24"), &counts).unwrap();
