@@ -194,7 +194,8 @@ pub struct Counts {
     /// Times per hint shown as a toast.
     #[serde(default)]
     pub shown: BTreeMap<String, u64>,
-    /// Runs per action on each screen; a day counted before screens were has none, and leaves it out of the file.
+    /// Runs per action on each screen, from [`Tally::act_on`]; a day with none leaves it out of the file, and a vtui
+    /// older than it drops it on its next merge.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub places: BTreeMap<String, BTreeMap<String, u64>>,
 }

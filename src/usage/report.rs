@@ -71,7 +71,8 @@ pub struct Report {
     pub rarely: Vec<Count>,
     /// The actions counted most, most first.
     pub most: Vec<Count>,
-    /// The screens each action of `most` ran on, in its order; days counted before screens were add nothing here.
+    /// The screens each action of `most` ran on, in its order; runs counted with no screen are left out, so a split
+    /// can add up to less than its count.
     pub places: Vec<Place>,
     /// The time on each screen, longest first.
     pub screens: Vec<Time>,
