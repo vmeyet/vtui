@@ -7,7 +7,7 @@ mod clock;
 mod report;
 
 pub use clock::Clock;
-pub use report::{BadWindow, Count, Hinted, RARELY, Report, Time, Unused, Window, duration};
+pub use report::{BadWindow, Count, Hinted, Place, RARELY, Report, ScreenCount, Time, Unused, Window, duration};
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,7 @@ impl Rules {
         let mut days: Vec<Day> = text
             .lines()
             .filter_map(|line| serde_json::from_str::<Day>(line).ok())
-            .map(|day| Day { counts: Counts { actions: self.current_names(&day.counts.actions), ..day.counts }, ..day })
+            .map(|day| Day { counts: self.current_counts(day.counts), ..day })
             .collect();
         days.sort_by_key(|day| day.date);
         days
@@ -87,6 +87,14 @@ impl Rules {
         days[index].counts.add(counts);
         days.sort_by_key(|day| day.date);
         days.iter().map(|day| serde_json::to_string(day).map(|line| line + "\n")).collect()
+    }
+
+    fn current_counts(&self, counts: Counts) -> Counts {
+        let mut places: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+        for (name, screens) in &counts.places {
+            add(places.entry(self.current_name(name).to_owned()).or_default(), screens);
+        }
+        Counts { actions: self.current_names(&counts.actions), places, ..counts }
     }
 
     fn current_names(&self, actions: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
@@ -106,6 +114,7 @@ impl Rules {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
     actions: BTreeMap<&'static str, u64>,
+    places: BTreeMap<&'static str, BTreeMap<&'static str, u64>>,
     screens_ms: BTreeMap<&'static str, u64>,
     hints: BTreeMap<&'static str, u64>,
     shown: BTreeMap<&'static str, u64>,
@@ -122,9 +131,10 @@ impl Tally {
         Self { shown_ever, ..Self::default() }
     }
 
-    /// Counts one run of the action `name`.
-    pub fn act(&mut self, name: &'static str) {
+    /// Counts one run of the action `name` on `screen`.
+    pub fn act(&mut self, name: &'static str, screen: &'static str) {
         *self.actions.entry(name).or_default() += 1;
+        *self.places.entry(name).or_default().entry(screen).or_default() += 1;
     }
 
     /// Counts the habit `name`, and says whether to show its hint: yes for its first few times, every session counted.
@@ -151,7 +161,10 @@ impl Tally {
         for ms in self.screens_ms.values_mut() {
             *ms %= 1000;
         }
-        let counts = Counts { actions: owned(&mut self.actions), screens, hints: owned(&mut self.hints), shown: owned(&mut self.shown) };
+        let places =
+            std::mem::take(&mut self.places).into_iter().map(|(name, mut screens)| (name.to_owned(), owned(&mut screens))).collect();
+        let counts =
+            Counts { actions: owned(&mut self.actions), screens, hints: owned(&mut self.hints), shown: owned(&mut self.shown), places };
         let is_empty = counts.actions.is_empty() && counts.screens.is_empty() && counts.hints.is_empty();
         (!is_empty).then_some(counts)
     }
@@ -176,6 +189,9 @@ pub struct Counts {
     /// Times per hint shown as a toast.
     #[serde(default)]
     pub shown: BTreeMap<String, u64>,
+    /// Runs per action on each screen; a day counted before screens were has none, and leaves it out of the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 impl Counts {
@@ -184,6 +200,9 @@ impl Counts {
         add(&mut self.screens, &more.screens);
         add(&mut self.hints, &more.hints);
         add(&mut self.shown, &more.shown);
+        for (name, screens) in &more.places {
+            add(self.places.entry(name.clone()).or_default(), screens);
+        }
     }
 }
 
@@ -252,12 +271,33 @@ mod tests {
     #[test]
     fn a_tally_hands_whole_seconds_and_keeps_the_rest_for_the_next_flush() {
         let mut tally = Tally::default();
-        tally.act("next_thread");
+        tally.act("next_thread", "diff");
         tally.spend("diff", Duration::from_millis(2500));
         let counts = tally.take().unwrap();
         assert_eq!((counts.actions["next_thread"], counts.screens["diff"]), (1, 2));
         tally.spend("diff", Duration::from_millis(600));
         assert_eq!(tally.take().unwrap().screens["diff"], 1);
+    }
+
+    #[test]
+    fn a_tally_counts_each_action_on_the_screen_it_ran_on() {
+        let mut tally = Tally::default();
+        tally.act("move_down", "diff");
+        tally.act("move_down", "diff");
+        tally.act("move_down", "queue");
+        let counts = tally.take().unwrap();
+        assert_eq!(counts.actions["move_down"], 3);
+        assert_eq!(counts.places["move_down"], BTreeMap::from([("diff".to_owned(), 2), ("queue".to_owned(), 1)]));
+    }
+
+    #[test]
+    fn merging_adds_the_screens_of_each_action() {
+        let mut tally = Tally::default();
+        tally.act("zen", "diff");
+        let counts = tally.take().unwrap();
+        let once = rules().merge("", date("2026-09-24"), &counts).unwrap();
+        let twice = rules().merge(&once, date("2026-09-24"), &counts).unwrap();
+        assert_eq!(rules().parse(&twice)[0].counts.places["zen"]["diff"], 2);
     }
 
     #[test]
@@ -303,6 +343,12 @@ mod tests {
     fn a_renamed_action_reads_under_its_new_name_added_to_it() {
         let day = &rules().parse("{\"date\":\"2026-09-24\",\"actions\":{\"split\":1,\"side_by_side\":2}}")[0];
         assert_eq!(day.counts.actions, BTreeMap::from([("side_by_side".to_owned(), 3)]));
+    }
+
+    #[test]
+    fn a_renamed_action_keeps_its_screens_under_its_new_name() {
+        let day = &rules().parse("{\"date\":\"2026-09-24\",\"places\":{\"split\":{\"diff\":1},\"side_by_side\":{\"diff\":2}}}")[0];
+        assert_eq!(day.counts.places, BTreeMap::from([("side_by_side".to_owned(), BTreeMap::from([("diff".to_owned(), 3)]))]));
     }
 
     #[test]
