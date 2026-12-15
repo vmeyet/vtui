@@ -71,6 +71,9 @@ pub struct Report {
     pub rarely: Vec<Count>,
     /// The actions counted most, most first.
     pub most: Vec<Count>,
+    /// The screens each action of `most` ran on, in its order; runs counted with no screen are left out, so a split
+    /// can add up to less than its count.
+    pub places: Vec<Place>,
     /// The time on each screen, longest first.
     pub screens: Vec<Time>,
     /// Each habit counted, in the rules' order.
@@ -92,6 +95,24 @@ pub struct Count {
     /// The action's name.
     pub action: String,
     /// How often it ran.
+    pub count: u64,
+}
+
+/// An action and the screens it ran on, most first; its JSON is `[action, [[screen, count]]]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The action's name.
+    pub action: String,
+    /// How often it ran on each screen.
+    pub screens: Vec<ScreenCount>,
+}
+
+/// A screen and how often an action ran on it; its JSON is `[screen, count]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenCount {
+    /// The screen's name.
+    pub screen: String,
+    /// How often the action ran on it.
     pub count: u64,
 }
 
@@ -127,6 +148,18 @@ impl Serialize for Count {
     }
 }
 
+impl Serialize for Place {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (&self.action, &self.screens).serialize(serializer)
+    }
+}
+
+impl Serialize for ScreenCount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (&self.screen, self.count).serialize(serializer)
+    }
+}
+
 impl Serialize for Time {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (&self.screen, self.seconds).serialize(serializer)
@@ -146,6 +179,7 @@ impl Rules {
         let (counted, old): (Vec<&Day>, Vec<&Day>) = kept.iter().partition(|day| day.version >= self.counting);
         let actions = summed(&kept, |day| &day.counts.actions);
         let count = |name: &str| actions.get(name).copied().unwrap_or(0);
+        let most = most(&actions);
         Report {
             days: kept.len(),
             old_days: old.len(),
@@ -156,7 +190,8 @@ impl Rules {
                 .filter(|name| (1..=RARELY).contains(&count(name)))
                 .map(|name| Count { action: (*name).to_owned(), count: count(name) })
                 .collect(),
-            most: most(&actions),
+            places: places(&kept, &most),
+            most,
             screens: longest(summed(&counted, |day| &day.counts.screens)),
             hints: self.hinted(&summed(&counted, |day| &day.counts.hints)),
         }
@@ -204,6 +239,24 @@ fn most(actions: &BTreeMap<String, u64>) -> Vec<Count> {
     most
 }
 
+fn places(days: &[&Day], most: &[Count]) -> Vec<Place> {
+    let mut summed: BTreeMap<&str, BTreeMap<String, u64>> = BTreeMap::new();
+    for (name, screens) in days.iter().flat_map(|day| &day.counts.places) {
+        add(summed.entry(name).or_default(), screens);
+    }
+    most.iter()
+        .filter_map(|count| {
+            summed.remove(count.action.as_str()).map(|screens| Place { action: count.action.clone(), screens: most_first(screens) })
+        })
+        .collect()
+}
+
+fn most_first(screens: BTreeMap<String, u64>) -> Vec<ScreenCount> {
+    let mut counts: Vec<ScreenCount> = screens.into_iter().map(|(screen, count)| ScreenCount { screen, count }).collect();
+    counts.sort_by_key(|count| std::cmp::Reverse(count.count));
+    counts
+}
+
 fn longest(screens: BTreeMap<String, u64>) -> Vec<Time> {
     let mut times: Vec<Time> = screens.into_iter().map(|(screen, seconds)| Time { screen, seconds }).collect();
     times.sort_by_key(|time| std::cmp::Reverse(time.seconds));
@@ -233,7 +286,7 @@ mod tests {
         rules().parse(
             "{\"date\":\"2026-08-01\",\"actions\":{\"merge\":9}}\n\
              {\"date\":\"2026-09-20\",\"version\":2,\"actions\":{\"next_thread\":40,\"zen\":2,\"move_down\":120},\"screens\":{\"diff\":3600,\"queue\":120},\"hints\":{\"long_walk\":3}}\n\
-             {\"date\":\"2026-09-24\",\"actions\":{\"next_thread\":2,\"react\":1}}\n",
+             {\"date\":\"2026-09-24\",\"actions\":{\"next_thread\":2,\"react\":1,\"move_down\":5},\"places\":{\"move_down\":{\"queue\":1,\"diff\":4},\"react\":{\"pane\":1}}}\n",
         )
     }
 
@@ -263,7 +316,20 @@ mod tests {
 
     #[test]
     fn most_used_lists_the_largest_counts_first() {
-        assert_eq!(last_30_days().most[..2], [count("move_down", 120), count("next_thread", 42)]);
+        assert_eq!(last_30_days().most[..2], [count("move_down", 125), count("next_thread", 42)]);
+    }
+
+    #[test]
+    fn places_split_the_most_used_actions_by_screen_most_first() {
+        let screen = |screen: &str, count| ScreenCount { screen: screen.to_owned(), count };
+        assert_eq!(
+            last_30_days().places,
+            [
+                Place { action: "move_down".to_owned(), screens: vec![screen("diff", 4), screen("queue", 1)] },
+                Place { action: "react".to_owned(), screens: vec![screen("pane", 1)] }
+            ],
+            "in the order of most used, and only what days counted by screen"
+        );
     }
 
     #[test]
@@ -307,12 +373,13 @@ mod tests {
         let report = Report {
             never: vec![Unused { group: "move".to_owned(), actions: vec!["zen".to_owned()] }],
             rarely: vec![count("zen", 1)],
+            places: vec![Place { action: "zen".to_owned(), screens: vec![ScreenCount { screen: "diff".to_owned(), count: 1 }] }],
             ..Report::default()
         };
         let json = serde_json::to_string(&report).unwrap();
         assert_eq!(
             json,
-            "{\"days\":0,\"old_days\":0,\"never\":[[\"move\",[\"zen\"]]],\"rarely\":[[\"zen\",1]],\"most\":[],\"screens\":[],\"hints\":[]}"
+            "{\"days\":0,\"old_days\":0,\"never\":[[\"move\",[\"zen\"]]],\"rarely\":[[\"zen\",1]],\"most\":[],\"places\":[[\"zen\",[[\"diff\",1]]]],\"screens\":[],\"hints\":[]}"
         );
     }
 
